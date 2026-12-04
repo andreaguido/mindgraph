@@ -27,7 +27,8 @@ text corpus ──> 1 taxonomy ──> 2 LLM coder ──> 3 validation ──> 
 | `src/mindgraph/coder.py` | LLM coder: `Instrument` (prompt, taxonomy, model, settings; `coding_version`), one answer or a CSV, one at a time or OpenAI Batch API, cache, batch resume |
 | `src/mindgraph/dag.py` | Checks on a coded DAG (`validate`) |
 | `src/mindgraph/cache.py`, `taxonomy.py`, `resources.py` | Cache of coded answers; taxonomy IDs; built-in prompts and taxonomies |
-| `src/mindgraph/agreement.py` | Three-way agreement metrics on cause DAGs (edges and nodes) |
+| `src/mindgraph/raters.py` | Agreement among any number of raters: pairwise and Fleiss' κ, PPA, whole graphs, per factor, disputes, bootstrap CIs (`mindgraph.agree`) |
+| `src/mindgraph/agreement.py` | Three-way agreement of the submitted version (model and two coders; same definitions) |
 | `src/mindgraph/cli.py` | Command line: `mindgraph code`, `mindgraph agree`, `mindgraph list` |
 | `src/mindgraph/prompts/climate_cause_agent.md` | Live, validated cause prompt (climate application) |
 | `src/mindgraph/prompts/generic_cause_agent.md` | Domain-neutral cause prompt: the climate rules are removed; `{OUTCOME}` is a parameter |
@@ -102,36 +103,49 @@ items = mindgraph.load_csv("examples/turnover/responses.csv")
 records = mindgraph.code_items(mindgraph.coder.get_client(), items, inst, cache_path="outputs/cache.jsonl")
 ```
 
-Compute agreement on the synthetic demo (no API calls):
+Compute agreement on the synthetic demo (no API calls). Each `--rater` is a name and a coding: a model output of `mindgraph code` or a human CSV from `annotation_app/`. Give as many raters as you have (model runs, coders):
 
 ```bash
-mindgraph agree \
-    --gpt-cause-json examples/turnover/agreement_demo/model.json \
-    --h1-cause examples/turnover/agreement_demo/coder_A.csv \
-    --h2-cause examples/turnover/agreement_demo/coder_B.csv \
-    --h1-label A --h2-label B --out-dir outputs/agreement_demo \
-    --taxonomy turnover_taxonomy_illustrative
+mindgraph agree --taxonomy turnover_taxonomy_illustrative \
+    --rater model=examples/turnover/agreement_demo/model.json \
+    --rater A=examples/turnover/agreement_demo/coder_A.csv \
+    --rater B=examples/turnover/agreement_demo/coder_B.csv \
+    --out-dir outputs/agreement_demo
 ```
 
-The same from Python:
+The same from Python, with the tables as pandas DataFrames:
 
 ```python
 import mindgraph
 
-mindgraph.run_agreement(
-    "examples/turnover/agreement_demo/model.json",
-    "examples/turnover/agreement_demo/coder_A.csv",
-    "examples/turnover/agreement_demo/coder_B.csv",
-    h1_label="A", h2_label="B", out_dir="outputs/agreement_demo",
-    taxonomy=str(mindgraph.builtin_path("taxonomies", "turnover_taxonomy_illustrative")),
+res = mindgraph.agree(
+    {"model": "examples/turnover/agreement_demo/model.json",
+     "A": "examples/turnover/agreement_demo/coder_A.csv",
+     "B": "examples/turnover/agreement_demo/coder_B.csv"},
+    taxonomy=mindgraph.builtin_path("taxonomies", "turnover_taxonomy_illustrative"),
 )
+res.pairwise      # every pair: Po, kappa, PABAK, PPA, NPA on factors and links; exact match and Jaccard of whole graphs
+res.fleiss        # Fleiss' kappa for all raters together (three or more)
+res.per_factor    # agreement on each factor
+res.disputes      # links one rater coded and the other did not, most contested first
+res.sample        # answers per rater, failed codings, answers used
 ```
+
+What is compared:
+
+- **Answers**: those coded by every rater. A failed model coding (`analysis` null) drops the answer for all raters; it does not count as "no causes".
+- **Factors**: for each answer, every factor of the taxonomy is an item, coded or not by each rater. A factor counts as coded when it appears in one of the answer's links.
+- **Links**: for each answer, every ordered pair of distinct nodes that either rater used (the outcome included) is an item. An answer in which no rater coded a link adds no link items.
+- **Measures**: counts are pooled over answers. PPA = 2·n11 / (2·n11 + n10 + n01), the share of coded items on which the raters match (the "match share" of Andre et al.); NPA is the same for items neither rater coded; Cohen's κ and PABAK correct Po for chance. Whole graphs: share of answers with identical link sets, and mean Jaccard index of the link sets.
+- **Confidence intervals**: percentile bootstrap over answers (default 2,000 resamples, seed 0; `--bootstrap`, `--seed`, `--level`).
+
+These definitions are those of the submitted version: on the synthetic demo and on the climate benchmark, the estimates equal its numbers. The submitted command still works and writes its four CSVs (`mindgraph agree --gpt-cause-json ... --h1-cause ... --h2-cause ...`; `mindgraph.run_agreement`).
 
 ## Using your own taxonomy
 
 1. Write a taxonomy file in the format of `src/mindgraph/taxonomies/turnover_taxonomy_illustrative.txt`: one `#ID Name` line per factor, followed by a definition and an example. IDs are integers; 999 is reserved for the outcome.
 2. Start from a copy of `src/mindgraph/prompts/generic_cause_agent.md`. Add disambiguation rules as recurring disagreements appear in benchmark coding; the climate prompt shows what mature rules look like.
-3. Have two people code a benchmark sample (in our application, 30 answers per language), blind to the model output. Run `mindgraph code` on the same answers and compare with `mindgraph agree --taxonomy <your taxonomy>`.
+3. Have two people code a benchmark sample (in our application, 30 answers per language), blind to the model output. Run `mindgraph code` on the same answers and compare with `mindgraph agree --taxonomy <your taxonomy> --rater model=... --rater coder1=... --rater coder2=...`; `disputes` shows where coders and model part ways.
 4. Deploy on the full corpus only once model–human agreement reaches the human–human level. Re-benchmark after any change to the prompt, the taxonomy or the model.
 
 ## Reproducibility notes

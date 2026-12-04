@@ -2,6 +2,7 @@
 
 import csv
 import datetime
+import json
 
 import pytest
 
@@ -32,14 +33,28 @@ def test_demo_outputs_identical(demo_run, name):
 
 
 def test_demo_top_disputes(demo_run):
-    # Row order among ties depends on set iteration order (known issue, fixed in step 1c),
-    # so compare only the header, the row count and the sorted (rate, n_disagree) keys.
+    # The reference file was written before ties were ordered (0.2), so compare the header,
+    # the row count and the (rate, n_disagree) keys; then check the new order is total.
     out, _ = demo_run
     today = datetime.date.today().strftime("%Y-%m-%d")
     got, exp = _rows(out / today / "cause_top_disputes.csv"), _rows(EXPECTED / "cause_top_disputes.csv")
     assert got[0] == exp[0] and len(got) == len(exp)
     key = lambda rows: [(r[4], r[3]) for r in rows[1:]]
     assert key(got) == key(exp)
+    full = [(-float(r[4]), -int(r[3]), agreement._id_key(r[0]), agreement._id_key(r[1])) for r in got[1:]]
+    assert full == sorted(full) and len(set(full)) == len(full)
+
+
+def test_failed_codings_left_out(tmp_path):
+    records = json.loads((DEMO / "model.json").read_text(encoding="utf-8"))
+    records[0]["analysis"] = None
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(records), encoding="utf-8")
+    result = agreement.run_agreement(str(model), str(DEMO / "coder_A.csv"), str(DEMO / "coder_B.csv"),
+                                     "A", "B", str(tmp_path / "out"),
+                                     str(builtin_path("taxonomies", "turnover_taxonomy_illustrative")))
+    n = {r["pair"]: r["n_participants"] for r in result["summary"]}
+    assert n == {"GPT vs A": 5, "GPT vs B": 5, "A vs B": 6}
 
 
 def test_demo_return_value_and_log(demo_run):

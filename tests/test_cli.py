@@ -31,6 +31,30 @@ def test_agree_cli(tmp_path):
     assert got == (EXPECTED / "cause_fleiss.csv").read_text(encoding="utf-8").splitlines()
 
 
+def test_agree_cli_raters(tmp_path, capsys):
+    cli.main(["agree", "--taxonomy", "turnover_taxonomy_illustrative", "--bootstrap", "200",
+              "--rater", f"model={DEMO / 'model.json'}", "--rater", f"A={DEMO / 'coder_A.csv'}",
+              "--rater", f"B={DEMO / 'coder_B.csv'}", "--out-dir", str(tmp_path)])
+    today = datetime.date.today().strftime("%Y-%m-%d")
+    assert (tmp_path / today / "pairwise.csv").exists() and (tmp_path / today / "per_factor.csv").exists()
+    out = capsys.readouterr().out
+    assert "Fleiss' kappa, links: 0.739" in out and "95% bootstrap CI (200 resamples)" in out
+
+
+@pytest.mark.parametrize("args", [
+    ["--rater", "a=x.csv", "--rater", "b=y.csv"],                                   # no taxonomy
+    ["--taxonomy", "turnover_taxonomy_illustrative", "--rater", "a"],                # not NAME=FILE
+    ["--taxonomy", "turnover_taxonomy_illustrative", "--rater", f"a={DEMO / 'coder_A.csv'}"],  # one rater
+    ["--taxonomy", "turnover_taxonomy_illustrative", "--rater", f"a={DEMO / 'coder_A.csv'}",
+     "--rater", f"a={DEMO / 'coder_B.csv'}"],                                        # same name twice
+    ["--rater", "a=x.csv", "--gpt-cause-json", "m.json"],                            # both modes
+    ["--gpt-cause-json", "m.json"],                                                  # old mode incomplete
+])
+def test_agree_cli_usage_errors(args):
+    with pytest.raises(SystemExit):
+        cli.main(["agree", *args])
+
+
 def _code(monkeypatch, client, *args):
     monkeypatch.setattr(coder, "get_client", lambda: client)
     cli.main(["code", "--prompt", "generic_cause_agent", "--taxonomy", "turnover_taxonomy_illustrative",

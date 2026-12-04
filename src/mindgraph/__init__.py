@@ -16,12 +16,15 @@ from .coder import (
     run_sequential,
 )
 from .dag import validate
+from .raters import Agreement, agree, load_coding
 from .resources import builtin_path, list_builtin
-from .taxonomy import taxonomy_ids
+from .taxonomy import taxonomy_ids, taxonomy_labels
 
 __all__ = [
     "__version__",
+    "Agreement",
     "Instrument",
+    "agree",
     "build_system_prompt",
     "builtin_path",
     "code_items",
@@ -29,10 +32,12 @@ __all__ = [
     "coding_version",
     "coding_version_v1",
     "list_builtin",
+    "load_coding",
     "load_csv",
     "run_agreement",
     "run_batch",
     "run_sequential",
     "taxonomy_ids",
+    "taxonomy_labels",
     "validate",
 ]

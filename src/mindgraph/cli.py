@@ -2,7 +2,7 @@
 Command-line interface.
 
     mindgraph code   code answers into DAGs (one answer, or a CSV of answers)
-    mindgraph agree  agreement between the model and two human coders
+    mindgraph agree  agreement among raters: model runs and human coders
 
 --prompt and --taxonomy take a file path or the name of a built-in file
 (`mindgraph list` shows them). Relative paths resolve against the current
@@ -13,21 +13,22 @@ Examples:
         --taxonomy turnover_taxonomy_illustrative --outcome "employee turnover" \\
         --text-file examples/turnover/response.txt --repeats 3
 
-    mindgraph agree \\
-        --gpt-cause-json examples/turnover/agreement_demo/model.json \\
-        --h1-cause examples/turnover/agreement_demo/coder_A.csv \\
-        --h2-cause examples/turnover/agreement_demo/coder_B.csv \\
-        --h1-label A --h2-label B --out-dir outputs/agreement_demo \\
-        --taxonomy turnover_taxonomy_illustrative
+    mindgraph agree --taxonomy turnover_taxonomy_illustrative \\
+        --rater model=examples/turnover/agreement_demo/model.json \\
+        --rater A=examples/turnover/agreement_demo/coder_A.csv \\
+        --rater B=examples/turnover/agreement_demo/coder_B.csv \\
+        --out-dir outputs/agreement_demo
 """
 
 import argparse
+import datetime
 import json
 import os
 from pathlib import Path
 
 from . import __version__, coder
 from .agreement import run_agreement
+from .raters import agree
 from .resources import list_builtin, resolve
 
 
@@ -102,32 +103,78 @@ def _run_code(args, parser) -> None:
 
 
 def _add_agree_parser(sub) -> None:
-    p = sub.add_parser("agree", help="Three-way agreement on cause DAGs: model vs two human coders.",
-                       description="Three-way annotation agreement on cause DAGs: GPT vs H1 vs H2.")
-    p.add_argument("--gpt-cause-json", required=True, help="Model output JSON (mindgraph code)")
-    p.add_argument("--h1-cause", required=True, help="H1 cause edges CSV")
-    p.add_argument("--h2-cause", required=True, help="H2 cause edges CSV")
-    p.add_argument("--h1-label", default="H1", help="Label for H1 (default: H1)")
-    p.add_argument("--h2-label", default="H2", help="Label for H2 (default: H2)")
+    p = sub.add_parser(
+        "agree", help="Agreement on cause DAGs among raters (model runs, human coders).",
+        description="Agreement on cause DAGs. Give two or more --rater NAME=FILE (any number of raters, "
+                    "confidence intervals, per-factor tables; needs --taxonomy), or the three files of the "
+                    "submitted version (--gpt-cause-json, --h1-cause, --h2-cause).")
+    p.add_argument("--rater", action="append", default=[], metavar="NAME=FILE",
+                   help="A rater and its coding: model output JSON (mindgraph code) or human CSV "
+                        "(participant_code;source;target). Repeat for each rater")
+    p.add_argument("--bootstrap", type=int, default=2000,
+                   help="Resamples of answers for the confidence intervals (default 2000; 0 = none)")
+    p.add_argument("--seed", type=int, default=0, help="Seed of the bootstrap (default 0)")
+    p.add_argument("--level", type=float, default=0.95, help="Confidence level (default 0.95)")
+    p.add_argument("--gpt-cause-json", help="Submitted version: model output JSON (mindgraph code)")
+    p.add_argument("--h1-cause", help="Submitted version: H1 cause edges CSV")
+    p.add_argument("--h2-cause", help="Submitted version: H2 cause edges CSV")
+    p.add_argument("--h1-label", default="H1", help="Submitted version: label for H1 (default: H1)")
+    p.add_argument("--h2-label", default="H2", help="Submitted version: label for H2 (default: H2)")
     p.add_argument("--out-dir", default="outputs/agreement")
     p.add_argument("--taxonomy", default=None,
-                   help="Taxonomy .txt (path or built-in name); node universe = its factor IDs (#N). "
-                        "Default: the 25 climate factors")
+                   help="Taxonomy .txt (path or built-in name): its factor IDs (#N) are the factors compared. "
+                        "Required with --rater; for the submitted version the default is the 25 climate factors")
     p.set_defaults(func=_run_agree)
 
 
 def _run_agree(args, parser) -> None:
+    legacy = [args.gpt_cause_json, args.h1_cause, args.h2_cause]
+    if args.rater and any(legacy):
+        parser.error("use either --rater or --gpt-cause-json/--h1-cause/--h2-cause, not both")
+    if not args.rater and not all(legacy):
+        parser.error("give two or more --rater NAME=FILE, or all of --gpt-cause-json, --h1-cause, --h2-cause")
     taxonomy = None
     if args.taxonomy:
         try:
             taxonomy = str(resolve("taxonomies", args.taxonomy))
         except FileNotFoundError as e:
             parser.error(str(e))
+    if args.rater:
+        _run_raters(args, parser, taxonomy)
+        return
     try:
         run_agreement(args.gpt_cause_json, args.h1_cause, args.h2_cause,
                       args.h1_label, args.h2_label, args.out_dir, taxonomy)
     except ValueError as e:
         parser.error(str(e))
+
+
+def _run_raters(args, parser, taxonomy) -> None:
+    if not taxonomy:
+        parser.error("--rater needs --taxonomy")
+    codings = {}
+    for spec in args.rater:
+        name, sep, path = spec.partition("=")
+        if not sep or not name or not path:
+            parser.error(f"--rater expects NAME=FILE, got {spec!r}")
+        if name in codings:
+            parser.error(f"rater {name!r} given twice")
+        codings[name] = path
+    try:
+        res = agree(codings, taxonomy, bootstrap=args.bootstrap, seed=args.seed, level=args.level)
+    except (ValueError, FileNotFoundError) as e:
+        parser.error(str(e))
+    out = res.to_csv(Path(args.out_dir) / datetime.date.today().strftime("%Y-%m-%d"))
+    print(res.sample.to_string(index=False))
+    ci = "" if not args.bootstrap else f", {args.level:.0%} bootstrap CI ({args.bootstrap} resamples)"
+    print(f"\nAgreement on {res.sample['n_used'].iloc[0]} answers{ci}:")
+    show = res.pairwise[res.pairwise["measure"].isin(["kappa", "PPA", "exact"])].copy()
+    show["value"] = [f"{e:.3f}" + ("" if lo != lo else f" [{lo:.3f}, {hi:.3f}]")
+                     for e, lo, hi in zip(show["estimate"], show["ci_low"], show["ci_high"])]
+    print(show[["rater_a", "rater_b", "level", "measure", "value"]].to_string(index=False))
+    for row in res.fleiss.itertuples():
+        print(f"Fleiss' kappa, {row.level}: {row.estimate:.3f}")
+    print(f"\nTables written to {out}")
 
 
 def _add_list_parser(sub) -> None:

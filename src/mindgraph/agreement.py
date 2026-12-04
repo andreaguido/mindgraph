@@ -4,7 +4,10 @@ mindgraph.agreement — three-way annotation agreement on cause DAGs.
 Copied from benchmark_agreement.py (Climate Change Narratives project). The
 metrics are unchanged; only path handling was adapted (relative paths resolve
 against the current working directory; the run log is written next to the
-output folder).
+output folder). Two fixes in 0.2: failed codings are left out instead of
+counting as "no causes", and ties in cause_top_disputes.csv are ordered by link.
+For any number of raters, confidence intervals and per-factor tables, see
+mindgraph.raters.
 
 Compares cause-narrative edges and nodes across the model ("GPT"), H1, and H2
 on a common benchmark sample. All pairs are restricted to the same set of
@@ -83,13 +86,20 @@ def load_cause_csv(path: Path) -> EdgeMap:
 
 
 def load_gpt_cause_json(path: Path) -> EdgeMap:
-    """GPT narrative_analyses.json → {participant: set of (source, target)}."""
+    """GPT narrative_analyses.json → {participant: set of (source, target)}.
+
+    A failed coding (analysis null) is left out, so the answer drops out of every
+    comparison instead of counting as "no causes" (fixed in 0.2)."""
     data    = json.loads(path.read_text(encoding="utf-8"))
     results = data if isinstance(data, list) else data.get("results", [])
     edges: EdgeMap = {}
+    n_failed = 0
     for item in results:
         pid = (item.get("participant_code") or "").strip()
         if not pid:
+            continue
+        if item.get("analysis") is None:
+            n_failed += 1
             continue
         edges.setdefault(pid, set())
         for e in (item.get("analysis") or {}).get("edges") or []:
@@ -98,6 +108,8 @@ def load_gpt_cause_json(path: Path) -> EdgeMap:
                 tgt = str(e.get("target", "")).strip()
                 if src and tgt:
                     edges[pid].add((src, tgt))
+    if n_failed:
+        print(f"  {n_failed} failed codings (analysis null) left out of {path.name}")
     return edges
 
 
@@ -190,7 +202,13 @@ def cause_disputes(ea: EdgeMap, eb: EdgeMap, participants: List[str], top_n: int
          "disagree_rate": round(_safe(c["disagree"], c["present"]), 4)}
         for e, c in counter.items()
     ]
-    return sorted(rows, key=lambda r: (-r["disagree_rate"], -r["n_disagree"]))[:top_n]
+    # Ties are broken by link (fixed in 0.2): the order no longer depends on set iteration.
+    return sorted(rows, key=lambda r: (-r["disagree_rate"], -r["n_disagree"],
+                                       _id_key(r["source"]), _id_key(r["target"])))[:top_n]
+
+
+def _id_key(value: str):
+    return (0, int(value), "") if value.isdigit() else (1, 0, value)
 
 
 # ── Agreement: cause nodes ─────────────────────────────────────────────────────
