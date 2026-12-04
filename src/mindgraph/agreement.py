@@ -1,5 +1,5 @@
 """
-agreement.py — Three-way annotation agreement pipeline.
+mindgraph.agreement — three-way annotation agreement on cause DAGs.
 
 Copied from benchmark_agreement.py (Climate Change Narratives project). The
 metrics are unchanged; only path handling was adapted (relative paths resolve
@@ -11,21 +11,15 @@ on a common benchmark sample. All pairs are restricted to the same set of
 participants (those present in all three sources) to avoid sample-selection
 bias.
 
-Inputs: the model JSON is the output of src/dag_coder.py (a list of
+Inputs: the model JSON is the output of `mindgraph code` (a list of
 {participant_code, narrative, analysis: {nodes, edges}}); human cause CSVs are
 semicolon-delimited participant_code;source;target, one row per edge and an
 empty source/target row for an empty DAG (the output of annotation_app/).
 
-Usage (from the repository root):
-    py -3.14 src/agreement.py \\
-        --gpt-cause-json examples/turnover/agreement_demo/model.json \\
-        --h1-cause examples/turnover/agreement_demo/coder_A.csv \\
-        --h2-cause examples/turnover/agreement_demo/coder_B.csv \\
-        --h1-label A --h2-label B --out-dir outputs/agreement_demo \\
-        --taxonomy taxonomies/turnover_taxonomy_illustrative.txt
+The command-line interface is `mindgraph agree` (see mindgraph.cli); the
+function run_agreement() does the same from Python.
 """
 
-import argparse
 import csv
 import re
 import datetime
@@ -206,15 +200,17 @@ def _nodes(edges: Set[Edge]) -> Set[str]:
     return {n for e in edges for n in e}
 
 
-def node_pair(ea: EdgeMap, eb: EdgeMap, participants: List[str]) -> Tuple[dict, List[dict]]:
-    """Agreement on which causal factors are mentioned, fixed 25-factor universe."""
+def node_pair(ea: EdgeMap, eb: EdgeMap, participants: List[str],
+              universe: Set[str] = CAUSE_NODE_UNIVERSE) -> Tuple[dict, List[dict]]:
+    """Agreement on which causal factors are mentioned, over a fixed factor universe
+    (default: the 25 climate factors)."""
     totals = dict(n11=0, n10=0, n01=0, n00=0)
     by_resp: List[dict] = []
     for pid in participants:
         na = _nodes(ea.get(pid, set()))
         nb = _nodes(eb.get(pid, set()))
         n11 = n10 = n01 = n00 = 0
-        for node in CAUSE_NODE_UNIVERSE:
+        for node in universe:
             in_a, in_b = node in na, node in nb
             if in_a and in_b:   n11 += 1
             elif in_a:          n10 += 1
@@ -226,8 +222,10 @@ def node_pair(ea: EdgeMap, eb: EdgeMap, participants: List[str]) -> Tuple[dict, 
     return _metrics(**totals), by_resp
 
 
-def fleiss_kappa_node(ea: EdgeMap, eb: EdgeMap, ec: EdgeMap, participants: List[str]) -> dict:
-    """Fleiss' kappa for 3 binary raters on node presence, fixed 25-factor universe."""
+def fleiss_kappa_node(ea: EdgeMap, eb: EdgeMap, ec: EdgeMap, participants: List[str],
+                      universe: Set[str] = CAUSE_NODE_UNIVERSE) -> dict:
+    """Fleiss' kappa for 3 binary raters on node presence, over a fixed factor universe
+    (default: the 25 climate factors)."""
     k = 3
     N = 0
     P_bar_sum = 0.0
@@ -237,7 +235,7 @@ def fleiss_kappa_node(ea: EdgeMap, eb: EdgeMap, ec: EdgeMap, participants: List[
         na = _nodes(ea.get(pid, set()))
         nb = _nodes(eb.get(pid, set()))
         nc = _nodes(ec.get(pid, set()))
-        for node in CAUSE_NODE_UNIVERSE:
+        for node in universe:
             n1 = int(node in na) + int(node in nb) + int(node in nc)
             n0 = k - n1
             P_bar_sum += (n1 * (n1 - 1) + n0 * (n0 - 1)) / (k * (k - 1))
@@ -261,6 +259,12 @@ def fleiss_kappa_node(ea: EdgeMap, eb: EdgeMap, ec: EdgeMap, participants: List[
         "P_e_bar":        round(P_e,   4),
         "fleiss_kappa":   round(kappa,  4),
     }
+
+
+def taxonomy_ids(taxonomy_path: Path) -> Set[str]:
+    """Factor IDs of a taxonomy file: every line that starts with #N."""
+    text = Path(taxonomy_path).read_text(encoding="utf-8")
+    return set(re.findall(r"^#(\d+)\b", text, flags=re.M))
 
 
 # ── Output ─────────────────────────────────────────────────────────────────────
@@ -296,40 +300,40 @@ def _print_table(title: str, rows: List[dict], cols: List[Tuple[str, int]]) -> N
         print(line)
 
 
-# ── Main ───────────────────────────────────────────────────────────────────────
-def main() -> None:
+# ── Pipeline ───────────────────────────────────────────────────────────────────
+def run_agreement(gpt_cause_json: str, h1_cause: str, h2_cause: str,
+                  h1_label: str = "H1", h2_label: str = "H2",
+                  out_dir: str = "outputs/agreement", taxonomy: str | None = None) -> dict:
+    """Model vs two human coders: pairwise and three-way agreement on edges and nodes.
+
+    Relative paths resolve against the current working directory. Writes four CSVs to
+    <out_dir>/<today>/ and appends to <out_dir>/run_log.md. Returns the summary rows,
+    the two Fleiss rows and the output folder.
+    """
     today = datetime.date.today().strftime("%Y-%m-%d")
-    parser = argparse.ArgumentParser(
-        description="Three-way annotation agreement on cause DAGs: GPT vs H1 vs H2."
-    )
     root = Path.cwd()
 
-    parser.add_argument("--gpt-cause-json",  required=True,  help="Model output JSON (src/dag_coder.py)")
-    parser.add_argument("--h1-cause",         required=True,  help="H1 cause edges CSV")
-    parser.add_argument("--h2-cause",         required=True,  help="H2 cause edges CSV")
-    parser.add_argument("--h1-label",         default="H1",   help="Label for H1 (default: H1)")
-    parser.add_argument("--h2-label",         default="H2",   help="Label for H2 (default: H2)")
-    parser.add_argument("--out-dir",          default="outputs/agreement")
-    parser.add_argument("--taxonomy",         default=None,
-                        help="Taxonomy .txt; node universe = its factor IDs (#N). Default: the 25 climate factors")
-    args = parser.parse_args()
-
-    if args.taxonomy:
-        global CAUSE_NODE_UNIVERSE
-        ids = re.findall(r"^#(\d+)\b", _resolve(args.taxonomy, root).read_text(encoding="utf-8"), flags=re.M)
+    universe = CAUSE_NODE_UNIVERSE
+    if taxonomy:
+        ids = taxonomy_ids(_resolve(taxonomy, root))
         if not ids:
-            parser.error(f"No factor IDs (#N) found in {args.taxonomy}")
-        CAUSE_NODE_UNIVERSE = set(ids)
-        print(f"Node universe: {len(ids)} factors from {args.taxonomy}")
+            raise ValueError(f"No factor IDs (#N) found in {taxonomy}")
+        universe = ids
+        print(f"Node universe: {len(ids)} factors from {taxonomy}")
 
-    h1, h2  = args.h1_label, args.h2_label
-    out_dir = _resolve(args.out_dir, root) / today
+    h1, h2  = h1_label, h2_label
+    out_dir = _resolve(out_dir, root) / today
+    log_inputs = {
+        "gpt_cause_json": gpt_cause_json,
+        f"{h1}_cause":    h1_cause,
+        f"{h2}_cause":    h2_cause,
+    }
 
     # ── Cause ──────────────────────────────────────────────────────────────────
     print("Loading cause annotations…")
-    gpt_cause = load_gpt_cause_json(_resolve(args.gpt_cause_json, root))
-    h1_cause  = load_cause_csv(_resolve(args.h1_cause, root))
-    h2_cause  = load_cause_csv(_resolve(args.h2_cause, root))
+    gpt_cause = load_gpt_cause_json(_resolve(gpt_cause_json, root))
+    h1_cause  = load_cause_csv(_resolve(h1_cause, root))
+    h2_cause  = load_cause_csv(_resolve(h2_cause, root))
 
     cause_3way = sorted(set(gpt_cause) & set(h1_cause) & set(h2_cause))
     cause_hh   = sorted(set(h1_cause)  & set(h2_cause))
@@ -350,7 +354,7 @@ def main() -> None:
 
     for label, ea, eb, pids in cause_pairs:
         edge_summary, edge_by_resp = cause_pair(ea, eb, pids)
-        node_summary, node_by_resp = node_pair(ea, eb, pids)
+        node_summary, node_by_resp = node_pair(ea, eb, pids, universe)
         cause_summary_rows.append({"level": "edge", "pair": label, "n_participants": len(pids), **edge_summary})
         cause_summary_rows.append({"level": "node", "pair": label, "n_participants": len(pids), **node_summary})
         for row in edge_by_resp:
@@ -361,7 +365,7 @@ def main() -> None:
     dispute_rows = cause_disputes(h1_cause, h2_cause, cause_hh)
 
     fleiss_edge = {**fleiss_kappa_cause(gpt_cause, h1_cause, h2_cause, cause_3way), "level": "edge"}
-    fleiss_node = {**fleiss_kappa_node(gpt_cause, h1_cause, h2_cause, cause_3way), "level": "node"}
+    fleiss_node = {**fleiss_kappa_node(gpt_cause, h1_cause, h2_cause, cause_3way, universe), "level": "node"}
 
     _write(out_dir / "cause_agreement.csv",
            cause_summary_rows,
@@ -392,11 +396,6 @@ def main() -> None:
 
     print(f"\nOutputs written to: {out_dir}")
 
-    log_inputs = {
-        "gpt_cause_json": args.gpt_cause_json,
-        f"{h1}_cause":    args.h1_cause,
-        f"{h2}_cause":    args.h2_cause,
-    }
     _append_log(
         out_dir.parent / "run_log.md",
         script="benchmark_agreement",
@@ -408,7 +407,5 @@ def main() -> None:
     print(f"  cause_by_response.csv    ({len(cause_by_response_rows)} rows)")
     print(f"  cause_top_disputes.csv   (top {len(dispute_rows)} contested edges, {h1} vs {h2})")
     print(f"  cause_fleiss.csv         (edge={fk_edge}, node={fk_node})")
+    return {"summary": cause_summary_rows, "fleiss": [fleiss_edge, fleiss_node], "out_dir": out_dir}
 
-
-if __name__ == "__main__":
-    main()

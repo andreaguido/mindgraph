@@ -18,3 +18,10 @@ __pycache__/
 desktop.ini
 .DS_Store
 Thumbs.db
+
+# packaging / tests
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/

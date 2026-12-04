@@ -1,5 +1,5 @@
 """
-dag_coder.py — code free-text answers into causal DAGs with an LLM.
+mindgraph.coder — code free-text answers into causal DAGs with an LLM.
 
 Derived from narrative_gpt.py (Climate Change Narratives project). The domain
 enters only through two files: a prompt template and a taxonomy. The template
@@ -13,21 +13,9 @@ changes the hash, so results produced under different instruments cannot be
 mixed silently.
 
 The OpenAI API key is read from the environment variable OPENAI_API_KEY.
-
-Examples (from the repository root):
-    # one answer
-    py -3.14 src/dag_coder.py --prompt prompts/generic_cause_agent.md \\
-        --taxonomy taxonomies/turnover_taxonomy_illustrative.txt \\
-        --outcome "employee turnover" --text-file examples/turnover/response.txt
-
-    # a CSV with columns participant_code (or participant.label) and narrative
-    py -3.14 src/dag_coder.py --prompt prompts/generic_cause_agent.md \\
-        --taxonomy taxonomies/turnover_taxonomy_illustrative.txt \\
-        --outcome "employee turnover" --input examples/turnover/responses.csv \\
-        --output outputs/turnover_dags.json [--batch]
+The command-line interface is `mindgraph code` (see mindgraph.cli).
 """
 
-import argparse
 import csv
 import hashlib
 import json
@@ -36,14 +24,15 @@ import time
 from pathlib import Path
 
 DEFAULT_MODEL = "gpt-6.1-terra"
+DEFAULT_EFFORT = "medium"
 MAX_OUTPUT_TOKENS = int(os.getenv("OPENAI_MAX_OUTPUT_TOKENS", "4000"))
 RETRY_MAX_OUTPUT_TOKENS = int(os.getenv("OPENAI_RETRY_MAX_OUTPUT_TOKENS", "10000"))
 
 
 # ── Instrument ─────────────────────────────────────────────────────────────────
 def build_system_prompt(prompt_path: Path, taxonomy_path: Path, outcome: str | None) -> str:
-    template = prompt_path.read_text(encoding="utf-8")
-    taxonomy = taxonomy_path.read_text(encoding="utf-8")
+    template = Path(prompt_path).read_text(encoding="utf-8")
+    taxonomy = Path(taxonomy_path).read_text(encoding="utf-8")
     prompt = template.replace("{TAXONOMY_TEXT}", taxonomy)
     if "{OUTCOME}" in prompt:
         if not outcome:
@@ -133,7 +122,7 @@ def code_one(client, system_prompt: str, text: str, model: str, effort: str) -> 
 def load_csv(path: Path, delimiter: str = ",") -> list:
     csv.field_size_limit(10**9)
     items = []
-    with path.open(encoding="utf-8-sig", newline="") as f:
+    with Path(path).open(encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f, delimiter=delimiter):
             text = (row.get("narrative") or "").strip()
             pid = ((row.get("participant.label") or "") or (row.get("participant_code") or "")).strip()
@@ -142,7 +131,7 @@ def load_csv(path: Path, delimiter: str = ",") -> list:
     return items
 
 
-def run_sequential(client, items, system_prompt, model, effort) -> list:
+def run_sequential(client, items, system_prompt, model, effort, pause: float = 0.2) -> list:
     results = []
     for i, item in enumerate(items):
         print(f"Coding {item['participant_code'] or i}...")
@@ -152,11 +141,11 @@ def run_sequential(client, items, system_prompt, model, effort) -> list:
             print(f"  error: {e}")
             analysis = None
         results.append({**item, "analysis": analysis})
-        time.sleep(0.2)
+        time.sleep(pause)
     return results
 
 
-def run_batch(client, items, system_prompt, model, effort) -> list:
+def run_batch(client, items, system_prompt, model, effort, poll_seconds: float = 60) -> list:
     """OpenAI Batch API (asynchronous, about half the price). Polls until done."""
     lines = [
         json.dumps({
@@ -169,7 +158,7 @@ def run_batch(client, items, system_prompt, model, effort) -> list:
     batch = client.batches.create(input_file_id=f.id, endpoint="/v1/chat/completions", completion_window="24h")
     print(f"Batch submitted: {batch.id}")
     while batch.status not in ("completed", "failed", "expired", "cancelled"):
-        time.sleep(60)
+        time.sleep(poll_seconds)
         batch = client.batches.retrieve(batch.id)
         c = batch.request_counts
         print(f"  status={batch.status} completed={c.completed} failed={c.failed} total={c.total}")
@@ -189,50 +178,8 @@ def run_batch(client, items, system_prompt, model, effort) -> list:
     return results
 
 
-# ── CLI ────────────────────────────────────────────────────────────────────────
-def main() -> None:
-    p = argparse.ArgumentParser(description="Code free-text answers into causal DAGs with an LLM.")
-    p.add_argument("--prompt", required=True, help="Prompt template (.md)")
-    p.add_argument("--taxonomy", required=True, help="Taxonomy (.txt)")
-    p.add_argument("--outcome", default=None, help="Outcome label, fills {OUTCOME} in generic prompts")
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--text", help="A single answer, inline")
-    src.add_argument("--text-file", help="A single answer, from a text file")
-    src.add_argument("--input", help="CSV with participant_code (or participant.label) and narrative")
-    p.add_argument("--delimiter", default=",", help="CSV delimiter (default ',')")
-    p.add_argument("--output", default=None, help="Output JSON (default: print to screen)")
-    p.add_argument("--model", default=os.getenv("OPENAI_MODEL", DEFAULT_MODEL), help=f"Model (default {DEFAULT_MODEL})")
-    p.add_argument("--effort", default=os.getenv("OPENAI_REASONING_EFFORT", "medium"), help="Reasoning effort (default medium)")
-    p.add_argument("--repeats", type=int, default=1, help="Independent calls per answer (single-answer mode)")
-    p.add_argument("--batch", action="store_true", help="Use the OpenAI Batch API (CSV mode)")
-    args = p.parse_args()
-
-    system_prompt = build_system_prompt(Path(args.prompt), Path(args.taxonomy), args.outcome)
-    version = coding_version(system_prompt, args.model)
-    print(f"model={args.model} effort={args.effort} coding_version={version}")
-    client = get_client()
-
-    if args.input:
-        items = load_csv(Path(args.input), args.delimiter)
-        print(f"Loaded {len(items)} answers")
-        runner = run_batch if args.batch else run_sequential
-        results = runner(client, items, system_prompt, args.model, args.effort)
-    else:
-        text = args.text if args.text is not None else Path(args.text_file).read_text(encoding="utf-8").strip()
-        results = [{"participant_code": f"call_{k + 1}", "narrative": text,
-                    "analysis": code_one(client, system_prompt, text, args.model, args.effort)}
-                   for k in range(args.repeats)]
-
+def stamp(results: list, version: str, model: str, effort: str) -> list:
+    """Add the instrument fields to every output record (in place); returns the list."""
     for r in results:
-        r.update({"coding_version": version, "model": args.model, "reasoning_effort": args.effort})
-    out = json.dumps(results, ensure_ascii=False, indent=2)
-    if args.output:
-        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.output).write_text(out, encoding="utf-8")
-        print(f"Saved {len(results)} records to {args.output}")
-    else:
-        print(out)
-
-
-if __name__ == "__main__":
-    main()
+        r.update({"coding_version": version, "model": model, "reasoning_effort": effort})
+    return results

@@ -1,0 +1,3 @@
+level;n_raters;n_participants;N_items;P_bar;P_e_bar;fleiss_kappa
+edge;3;6;50;0.9067;0.6422;0.7391
+node;3;6;66;0.9899;0.7155;0.9645
