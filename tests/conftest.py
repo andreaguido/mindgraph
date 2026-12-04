@@ -1,4 +1,4 @@
-"""Shared fixtures: paths and a fake OpenAI client (no network, no API key)."""
+"""Shared fixtures: paths and fake OpenAI clients (no network, no API key)."""
 
 import json
 from pathlib import Path
@@ -10,11 +10,15 @@ REPO = Path(__file__).resolve().parents[1]
 DEMO = REPO / "examples" / "turnover" / "agreement_demo"
 EXPECTED = Path(__file__).resolve().parent / "data" / "agreement_demo_expected"
 
-DAG_JSON = '{"nodes": [{"id": 2}, {"id": 999}], "edges": [{"source": 2, "target": 999}]}'
+DAG = {"nodes": [{"id": 2, "label": "Workload"}, {"id": 999, "label": "Turnover"}],
+       "edges": [{"source": 2, "target": 999}]}
+DAG_JSON = json.dumps(DAG)
 
 
-class FakeResponses:
-    """client.responses.create: returns queued outputs, records every request."""
+class FakeCompletions:
+    """client.chat.completions.create: returns queued outputs, records every request.
+
+    Each output is (finish_reason, content), or an Exception to raise."""
 
     def __init__(self, outputs):
         self.outputs = list(outputs)
@@ -22,16 +26,29 @@ class FakeResponses:
 
     def create(self, **req):
         self.requests.append(req)
-        status, text = self.outputs.pop(0)
-        return SimpleNamespace(status=status, output_text=text)
+        out = self.outputs.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        finish_reason, content = out
+        msg = SimpleNamespace(content=content, refusal=None)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason=finish_reason, message=msg)])
+
+
+def make_client(outputs):
+    completions = FakeCompletions(outputs)
+    return SimpleNamespace(chat=SimpleNamespace(completions=completions), requests=completions.requests)
 
 
 class FakeBatchClient:
-    """files/batches endpoints of the Batch API; answers every request with DAG_JSON."""
+    """files/batches endpoints of the Batch API on /v1/chat/completions.
 
-    def __init__(self, fail_ids=()):
-        self.uploaded = None
-        self.fail_ids = set(fail_ids)
+    Every request is answered with `text` (default DAG_JSON), except custom_ids whose
+    position is in fail (error) or truncated (finish_reason "length")."""
+
+    def __init__(self, text=DAG_JSON, fail=(), truncated=(), uploaded=None):
+        self.text, self.fail, self.truncated = text, set(fail), set(truncated)
+        self.uploaded = uploaded
+        self.submitted = 0
         self.files = SimpleNamespace(create=self._files_create, content=self._files_content)
         self.batches = SimpleNamespace(create=self._batches_create, retrieve=self._batches_retrieve)
 
@@ -41,9 +58,11 @@ class FakeBatchClient:
 
     def _batch(self, status):
         counts = SimpleNamespace(completed=1, failed=0, total=1)
-        return SimpleNamespace(id="batch-1", status=status, request_counts=counts, output_file_id="file-out")
+        return SimpleNamespace(id="batch-1", status=status, request_counts=counts,
+                               output_file_id="file-out", error_file_id=None)
 
     def _batches_create(self, **kw):
+        self.submitted += 1
         self.batch_kwargs = kw
         return self._batch("in_progress")
 
@@ -54,17 +73,17 @@ class FakeBatchClient:
         lines = []
         for line in self.uploaded.splitlines():
             cid = json.loads(line)["custom_id"]
-            if cid in self.fail_ids:
-                lines.append(json.dumps({"custom_id": cid, "error": {"message": "boom"}}))
-            else:
-                body = {"choices": [{"message": {"content": DAG_JSON}}]}
-                lines.append(json.dumps({"custom_id": cid, "response": {"body": body}}))
+            pos = int(cid.split("-")[0])
+            if pos in self.fail:
+                lines.append(json.dumps({"custom_id": cid, "response": None, "error": {"message": "boom"}}))
+                continue
+            finish = "length" if pos in self.truncated else "stop"
+            body = {"choices": [{"index": 0, "finish_reason": finish,
+                                 "message": {"role": "assistant", "content": self.text, "refusal": None}}]}
+            lines.append(json.dumps({"custom_id": cid, "response": {"status_code": 200, "body": body}, "error": None}))
         return SimpleNamespace(text="\n".join(lines))
 
 
 @pytest.fixture
 def fake_client():
-    def make(outputs):
-        responses = FakeResponses(outputs)
-        return SimpleNamespace(responses=responses)
-    return make
+    return make_client

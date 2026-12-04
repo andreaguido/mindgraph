@@ -21,12 +21,13 @@ function run_agreement() does the same from Python.
 """
 
 import csv
-import re
 import datetime
 import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
+
+from .taxonomy import taxonomy_ids
 
 # ── Types ──────────────────────────────────────────────────────────────────────
 Edge    = Tuple[str, str]
@@ -259,12 +260,6 @@ def fleiss_kappa_node(ea: EdgeMap, eb: EdgeMap, ec: EdgeMap, participants: List[
         "P_e_bar":        round(P_e,   4),
         "fleiss_kappa":   round(kappa,  4),
     }
-
-
-def taxonomy_ids(taxonomy_path: Path) -> Set[str]:
-    """Factor IDs of a taxonomy file: every line that starts with #N."""
-    text = Path(taxonomy_path).read_text(encoding="utf-8")
-    return set(re.findall(r"^#(\d+)\b", text, flags=re.M))
 
 
 # ── Output ─────────────────────────────────────────────────────────────────────

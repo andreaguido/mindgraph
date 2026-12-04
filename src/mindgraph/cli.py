@@ -45,36 +45,53 @@ def _add_code_parser(sub) -> None:
     p.add_argument("--output", default=None, help="Output JSON (default: print to screen)")
     p.add_argument("--model", default=os.getenv("OPENAI_MODEL", coder.DEFAULT_MODEL),
                    help=f"Model (default {coder.DEFAULT_MODEL})")
-    p.add_argument("--effort", default=os.getenv("OPENAI_REASONING_EFFORT", coder.DEFAULT_EFFORT),
-                   help=f"Reasoning effort (default {coder.DEFAULT_EFFORT})")
+    p.add_argument("--effort", default=os.getenv("OPENAI_REASONING_EFFORT") or None,
+                   help="Reasoning effort to send (e.g. low, medium, high). Default: none sent, so the model "
+                        "runs at its own default effort, the benchmarked setting")
+    p.add_argument("--output-format", choices=coder.OUTPUT_FORMATS, default="text",
+                   help="text (default, the benchmarked setting): JSON as instructed by the prompt; "
+                        "json_schema: output constrained to a schema with the taxonomy's IDs (not benchmarked)")
     p.add_argument("--repeats", type=int, default=1, help="Independent calls per answer (single-answer mode)")
     p.add_argument("--batch", action="store_true", help="Use the OpenAI Batch API (CSV mode)")
+    p.add_argument("--resume", metavar="BATCH_ID", default=None,
+                   help="With --batch: collect the results of an already submitted batch instead of submitting")
+    p.add_argument("--cache", metavar="FILE.jsonl", default=None,
+                   help="CSV mode: reuse answers already coded under the same coding_version and append new ones")
+    p.add_argument("--max-attempts", type=int, default=2,
+                   help="Calls per answer when the API fails or the output cannot be parsed (default 2; sequential)")
+    p.add_argument("--retry-invalid", action="store_true",
+                   help="Also retry outputs with problems (unknown IDs, cycles, ...); by default they are kept "
+                        "and reported in the 'problems' field (sequential)")
     p.set_defaults(func=_run_code)
 
 
 def _run_code(args, parser) -> None:
+    if args.resume and not args.batch:
+        parser.error("--resume needs --batch")
+    if args.cache and not args.input:
+        parser.error("--cache needs --input (single-answer mode codes every call afresh)")
     try:
-        prompt_path = resolve("prompts", args.prompt)
-        taxonomy_path = resolve("taxonomies", args.taxonomy)
+        inst = coder.Instrument.from_files(args.prompt, args.taxonomy, args.outcome, model=args.model,
+                                           effort=args.effort, output_format=args.output_format)
     except FileNotFoundError as e:
         parser.error(str(e))
-    system_prompt = coder.build_system_prompt(prompt_path, taxonomy_path, args.outcome)
-    version = coder.coding_version(system_prompt, args.model)
-    print(f"model={args.model} effort={args.effort} coding_version={version}")
+    v1 = f" (v1: {inst.coding_version_v1})" if inst.coding_version_v1 else ""
+    print(f"model={inst.model} effort={inst.effort or 'model default'} output={inst.output_format} "
+          f"coding_version={inst.coding_version}{v1}")
     client = coder.get_client()
 
     if args.input:
         items = coder.load_csv(Path(args.input), args.delimiter)
         print(f"Loaded {len(items)} answers")
-        runner = coder.run_batch if args.batch else coder.run_sequential
-        results = runner(client, items, system_prompt, args.model, args.effort)
+        results = coder.code_items(client, items, inst, batch=args.batch, cache_path=args.cache,
+                                   resume=args.resume, max_attempts=args.max_attempts,
+                                   retry_invalid=args.retry_invalid)
     else:
         text = args.text if args.text is not None else Path(args.text_file).read_text(encoding="utf-8").strip()
-        results = [{"participant_code": f"call_{k + 1}", "narrative": text,
-                    "analysis": coder.code_one(client, system_prompt, text, args.model, args.effort)}
+        results = [inst.stamp({"participant_code": f"call_{k + 1}", "narrative": text,
+                               **coder.code_one(client, inst, text, args.max_attempts, args.retry_invalid)})
                    for k in range(args.repeats)]
 
-    coder.stamp(results, version, args.model, args.effort)
     out = json.dumps(results, ensure_ascii=False, indent=2)
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)

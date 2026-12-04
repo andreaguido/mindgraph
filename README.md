@@ -24,7 +24,9 @@ text corpus ──> 1 taxonomy ──> 2 LLM coder ──> 3 validation ──> 
 
 | Path | What |
 |---|---|
-| `src/mindgraph/coder.py` | LLM coder: one answer or a CSV, sequential or OpenAI Batch API, JSON output with `coding_version` |
+| `src/mindgraph/coder.py` | LLM coder: `Instrument` (prompt, taxonomy, model, settings; `coding_version`), one answer or a CSV, one at a time or OpenAI Batch API, cache, batch resume |
+| `src/mindgraph/dag.py` | Checks on a coded DAG (`validate`) |
+| `src/mindgraph/cache.py`, `taxonomy.py`, `resources.py` | Cache of coded answers; taxonomy IDs; built-in prompts and taxonomies |
 | `src/mindgraph/agreement.py` | Three-way agreement metrics on cause DAGs (edges and nodes) |
 | `src/mindgraph/cli.py` | Command line: `mindgraph code`, `mindgraph agree`, `mindgraph list` |
 | `src/mindgraph/prompts/climate_cause_agent.md` | Live, validated cause prompt (climate application) |
@@ -63,15 +65,41 @@ mindgraph code --prompt generic_cause_agent \
     --text-file examples/turnover/response.txt --repeats 3
 ```
 
-The result reported in the proposal is in `examples/turnover/figure2_output.json`.
+The result reported in the proposal is in `examples/turnover/figure2_output.json` (coded with the submitted version, whose user message differed by one word; see Reproducibility notes).
 
-Code a CSV of answers (columns `participant_code` and `narrative`); add `--batch` for the asynchronous Batch API:
+Code a CSV of answers (columns `participant_code` and `narrative`); add `--batch` for the asynchronous Batch API (about half the price) and `--cache` to code only what is not coded yet:
 
 ```bash
 mindgraph code --prompt generic_cause_agent \
     --taxonomy turnover_taxonomy_illustrative \
     --outcome "employee turnover" \
-    --input examples/turnover/responses.csv --output outputs/turnover_dags.json
+    --input examples/turnover/responses.csv --output outputs/turnover_dags.json \
+    --cache outputs/turnover_cache.jsonl
+```
+
+Each output record holds the answer, the coded DAG (`analysis`), the instrument (`coding_version`, `model`, `reasoning_effort`, `output_format`, `mindgraph_version`) and two diagnostics: `error` (the call failed or the output could not be parsed; `analysis` is then null) and `problems` (the DAG was coded but breaks a rule: a factor outside the taxonomy, an edge to a node that is not listed, a node in no edge, a node with no path to the outcome, a cycle; see `mindgraph.dag.validate`). Outputs with problems are kept and reported, not dropped; `--retry-invalid` asks again instead.
+
+Further options of `mindgraph code`:
+
+| Option | Default | What |
+|---|---|---|
+| `--model` | `gpt-6.1-terra` | Model |
+| `--effort` | none sent | Reasoning effort; by default the model runs at its own default effort (the benchmarked setting) |
+| `--output-format` | `text` | `json_schema` constrains the output to a JSON schema whose IDs are the taxonomy's (not benchmarked) |
+| `--cache FILE.jsonl` | off | Reuse answers already coded under the same `coding_version`, participant and text; failed codings are never cached, so rerunning the command recodes only them |
+| `--resume BATCH_ID` | off | With `--batch`: collect the results of a batch already submitted (if polling was interrupted) |
+| `--max-attempts` | 2 | Calls per answer when the API fails or the output cannot be parsed (one at a time) |
+
+The same from Python:
+
+```python
+import mindgraph
+
+inst = mindgraph.Instrument.from_files("generic_cause_agent", "turnover_taxonomy_illustrative",
+                                       outcome="employee turnover")
+print(inst.coding_version)
+items = mindgraph.load_csv("examples/turnover/responses.csv")
+records = mindgraph.code_items(mindgraph.coder.get_client(), items, inst, cache_path="outputs/cache.jsonl")
 ```
 
 Compute agreement on the synthetic demo (no API calls):
@@ -108,13 +136,21 @@ mindgraph.run_agreement(
 
 ## Reproducibility notes
 
-- **Versioned coding.** Every output record stores `coding_version`, a hash of the filled system prompt (template + taxonomy) and the model name, as well as the model and the reasoning effort. Results produced under different instruments cannot be mixed by accident.
+- **The default request is the validated one.** With the climate prompt and taxonomy, `mindgraph code` sends exactly the request of the validated runs of the Climate Change Narratives project (benchmark of 27 October 2026 and full run of 4 November 2026): Chat Completions, the same system prompt and user message, `max_completion_tokens` 10000, and no reasoning parameter, so `gpt-6.1-terra` runs at its default effort. One-at-a-time coding and the Batch API send the same request.
+- **Versioned coding.** Every output record stores `coding_version`, a fingerprint of everything that can change the output: the filled system prompt (template + taxonomy), the user message, the request format, the model, the reasoning effort and the output format. Settings left at their default are not part of it, so a setting added in a later version does not change existing fingerprints. Results produced under different instruments cannot be mixed by accident, and `--cache` never reuses a coding made under another instrument.
+- **Fingerprint versions.** Fingerprints now start with `v2-`. The submitted version used scheme v1 (12 hex characters, no prefix), which covered only the system prompt and the model. For the instruments below, the two identify the same request:
+
+  | Instrument | v1 | v2 |
+  |---|---|---|
+  | Climate prompt + 25-factor taxonomy, `gpt-6.1-terra`, default effort (validated) | `a8f9d05d4ac0` | `v2-9b98d5f97dd5` |
+
+  The v1 scheme did not cover the user message. The submitted version's message said "according to the taxonomy" instead of "according to the factor taxonomy" (the wording of the validated runs, used again now), so its outputs, including `examples/turnover/figure2_output.json`, came from a slightly different request than their v1 fingerprint suggests. `Instrument.coding_version_v1` still computes the old fingerprint.
 - **Non-determinism.** Reasoning models do not return identical output across calls. Use `--repeats` to measure how stable the output is for a given answer.
 - **Data.** The benchmark data (60 responses in English and French, two human codings and the model outputs) are not released. Every data file in this repository is synthetic; to validate the coder, annotate a benchmark sample of your own corpus with `annotation_app/` and run `mindgraph agree`.
 
 ## Origin
 
-The pipeline was built for the Climate Change Narratives project (Guido, Fares, Dubois, Romaniuc, Sapone). This repository is a curated copy. The climate cause prompt, the factor taxonomy, the annotation app and the cause agreement metrics are unchanged; the coder script is a simplified, domain-neutral version of the project's CLI, without its incremental-run registry.
+The pipeline was built for the Climate Change Narratives project (Guido, Fares, Dubois, Romaniuc, Sapone). This repository is a curated copy. The climate cause prompt, the factor taxonomy, the annotation app and the cause agreement metrics are unchanged; the coder is a domain-neutral version of the project's CLI that sends the same request, with a cache in place of the project's per-participant registry.
 
 ## License
 

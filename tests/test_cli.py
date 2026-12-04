@@ -1,12 +1,18 @@
-"""Command-line interface: same options and outputs as the submitted scripts."""
+"""Command-line interface."""
 
 import datetime
 import json
 
 import pytest
 
-from conftest import DAG_JSON, DEMO, EXPECTED
+from conftest import DAG, DAG_JSON, DEMO, EXPECTED
 from mindgraph import cli, coder
+
+
+@pytest.fixture(autouse=True)
+def no_env_settings(monkeypatch):
+    for var in ("OPENAI_MODEL", "OPENAI_REASONING_EFFORT"):
+        monkeypatch.delenv(var, raising=False)
 
 
 def test_list(capsys):
@@ -25,21 +31,54 @@ def test_agree_cli(tmp_path):
     assert got == (EXPECTED / "cause_fleiss.csv").read_text(encoding="utf-8").splitlines()
 
 
-def test_code_cli_single_text(tmp_path, monkeypatch, fake_client):
-    client = fake_client([("completed", DAG_JSON), ("completed", DAG_JSON)])
+def _code(monkeypatch, client, *args):
     monkeypatch.setattr(coder, "get_client", lambda: client)
-    out = tmp_path / "out.json"
     cli.main(["code", "--prompt", "generic_cause_agent", "--taxonomy", "turnover_taxonomy_illustrative",
-              "--outcome", "employee turnover", "--text", "People leave because of workload.",
-              "--repeats", "2", "--model", "gpt-6.1-terra", "--effort", "medium", "--output", str(out)])
+              "--outcome", "employee turnover", *args])
+
+
+def test_code_cli_defaults_to_benchmarked_setting(tmp_path, monkeypatch, fake_client, capsys):
+    client = fake_client([("stop", DAG_JSON), ("stop", DAG_JSON)])
+    out = tmp_path / "out.json"
+    _code(monkeypatch, client, "--text", "People leave because of workload.", "--repeats", "2",
+          "--output", str(out))
+    assert "coding_version=v2-64d98f25cbeb (v1: daa5380a6c01)" in capsys.readouterr().out
+    assert all("reasoning_effort" not in r for r in client.requests)
     records = json.loads(out.read_text(encoding="utf-8"))
     assert [r["participant_code"] for r in records] == ["call_1", "call_2"]
-    assert all(r["coding_version"] == "daa5380a6c01" and r["model"] == "gpt-6.1-terra"
-               and r["reasoning_effort"] == "medium" for r in records)
-    assert records[0]["analysis"] == json.loads(DAG_JSON)
+    assert all(r["coding_version"] == "v2-64d98f25cbeb" and r["reasoning_effort"] is None
+               and r["output_format"] == "text" and r["problems"] == [] for r in records)
+    assert records[0]["analysis"] == DAG
 
 
-def test_unknown_builtin_is_an_error():
+def test_code_cli_effort_is_sent_and_fingerprinted(tmp_path, monkeypatch, fake_client):
+    client = fake_client([("stop", DAG_JSON)])
+    out = tmp_path / "out.json"
+    _code(monkeypatch, client, "--text", "x", "--effort", "medium", "--output", str(out))
+    assert client.requests[0]["reasoning_effort"] == "medium"
+    rec = json.loads(out.read_text(encoding="utf-8"))[0]
+    assert rec["reasoning_effort"] == "medium" and rec["coding_version"] != "v2-64d98f25cbeb"
+
+
+def test_code_cli_csv_with_cache(tmp_path, monkeypatch, fake_client):
+    csv_in = tmp_path / "in.csv"
+    csv_in.write_text("participant_code,narrative\na,first\nb,second\n", encoding="utf-8")
+    cache = tmp_path / "cache.jsonl"
+    _code(monkeypatch, fake_client([("stop", DAG_JSON)] * 2), "--input", str(csv_in),
+          "--cache", str(cache), "--output", str(tmp_path / "o1.json"))
+    again = fake_client([])
+    _code(monkeypatch, again, "--input", str(csv_in), "--cache", str(cache), "--output", str(tmp_path / "o2.json"))
+    assert again.requests == []
+    assert json.loads((tmp_path / "o2.json").read_text(encoding="utf-8"))[1]["analysis"] == DAG
+
+
+@pytest.mark.parametrize("args", [
+    ["--prompt", "no_such_prompt", "--taxonomy", "turnover_taxonomy_illustrative", "--text", "x"],
+    ["--prompt", "generic_cause_agent", "--taxonomy", "turnover_taxonomy_illustrative", "--outcome", "o",
+     "--text", "x", "--resume", "batch-1"],
+    ["--prompt", "generic_cause_agent", "--taxonomy", "turnover_taxonomy_illustrative", "--outcome", "o",
+     "--text", "x", "--cache", "c.jsonl"],
+])
+def test_code_cli_usage_errors(args):
     with pytest.raises(SystemExit):
-        cli.main(["code", "--prompt", "no_such_prompt", "--taxonomy", "turnover_taxonomy_illustrative",
-                  "--text", "x"])
+        cli.main(["code", *args])
