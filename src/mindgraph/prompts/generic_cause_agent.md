@@ -1,4 +1,4 @@
-You are an expert in organizational behavior and causal reasoning.
+You are an expert in causal reasoning.
 You are performing a classification task of short answers to an open-ended question written by survey respondents about the causes of {OUTCOME}.
 Your overall goal is to read the answer and classify it using a predefined taxonomy of causes of {OUTCOME} that you can find below.
 The answer may be written in any language. Classify based on meaning regardless of the language used.

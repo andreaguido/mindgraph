@@ -65,7 +65,7 @@ mindgraph code --prompt generic_cause_agent \
     --text-file examples/turnover/response.txt --repeats 3
 ```
 
-The result reported in the proposal is in `examples/turnover/figure2_output.json` (coded with the submitted version, whose user message differed by one word; see Reproducibility notes).
+The result reported in the proposal is in `examples/turnover/figure2_output.json` (coded with the submitted version, whose prompt differed slightly; see Reproducibility notes).
 
 Code a CSV of answers (columns `participant_code` and `narrative`); add `--batch` for the asynchronous Batch API (about half the price) and `--cache` to code only what is not coded yet:
 
@@ -144,7 +144,7 @@ mindgraph.run_agreement(
   |---|---|---|
   | Climate prompt + 25-factor taxonomy, `gpt-6.1-terra`, default effort (validated) | `a8f9d05d4ac0` | `v2-9b98d5f97dd5` |
 
-  The v1 scheme did not cover the user message. The submitted version's message said "according to the taxonomy" instead of "according to the factor taxonomy" (the wording of the validated runs, used again now), so its outputs, including `examples/turnover/figure2_output.json`, came from a slightly different request than their v1 fingerprint suggests. `Instrument.coding_version_v1` still computes the old fingerprint.
+  The v1 scheme did not cover the user message. The submitted version's message said "according to the taxonomy" instead of "according to the factor taxonomy" (the wording of the validated runs, used again now), so its outputs, including `examples/turnover/figure2_output.json`, came from a slightly different request than their v1 fingerprint suggests. `Instrument.coding_version_v1` still computes the old fingerprint. Since 0.2 the first line of `generic_cause_agent` no longer names a field ("You are an expert in causal reasoning." instead of "... in organizational behavior and causal reasoning."), so the turnover example has a new fingerprint as well.
 - **Non-determinism.** Reasoning models do not return identical output across calls. Use `--repeats` to measure how stable the output is for a given answer.
 - **Data.** The benchmark data (60 responses in English and French, two human codings and the model outputs) are not released. Every data file in this repository is synthetic; to validate the coder, annotate a benchmark sample of your own corpus with `annotation_app/` and run `mindgraph agree`.
 

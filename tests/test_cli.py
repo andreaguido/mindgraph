@@ -42,11 +42,11 @@ def test_code_cli_defaults_to_benchmarked_setting(tmp_path, monkeypatch, fake_cl
     out = tmp_path / "out.json"
     _code(monkeypatch, client, "--text", "People leave because of workload.", "--repeats", "2",
           "--output", str(out))
-    assert "coding_version=v2-64d98f25cbeb (v1: daa5380a6c01)" in capsys.readouterr().out
+    assert "coding_version=v2-4b2e19a06b2d (v1: d152e62e1274)" in capsys.readouterr().out
     assert all("reasoning_effort" not in r for r in client.requests)
     records = json.loads(out.read_text(encoding="utf-8"))
     assert [r["participant_code"] for r in records] == ["call_1", "call_2"]
-    assert all(r["coding_version"] == "v2-64d98f25cbeb" and r["reasoning_effort"] is None
+    assert all(r["coding_version"] == "v2-4b2e19a06b2d" and r["reasoning_effort"] is None
                and r["output_format"] == "text" and r["problems"] == [] for r in records)
     assert records[0]["analysis"] == DAG
 
@@ -57,7 +57,7 @@ def test_code_cli_effort_is_sent_and_fingerprinted(tmp_path, monkeypatch, fake_c
     _code(monkeypatch, client, "--text", "x", "--effort", "medium", "--output", str(out))
     assert client.requests[0]["reasoning_effort"] == "medium"
     rec = json.loads(out.read_text(encoding="utf-8"))[0]
-    assert rec["reasoning_effort"] == "medium" and rec["coding_version"] != "v2-64d98f25cbeb"
+    assert rec["reasoning_effort"] == "medium" and rec["coding_version"] != "v2-4b2e19a06b2d"
 
 
 def test_code_cli_csv_with_cache(tmp_path, monkeypatch, fake_client):

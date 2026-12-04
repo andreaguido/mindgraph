@@ -31,7 +31,13 @@ def test_coding_version_v1_climate(model, expected):
 
 
 def test_coding_version_v1_generic_turnover():
-    assert _turnover().coding_version_v1 == "daa5380a6c01"
+    # Since 0.2 the generic prompt's first line no longer names a field; with the v0.1 line
+    # restored, v1 reproduces the fingerprint of the submitted turnover instrument.
+    old = _turnover().system_prompt.replace(
+        "You are an expert in causal reasoning.",
+        "You are an expert in organizational behavior and causal reasoning.", 1)
+    assert coder.coding_version_v1(old, "gpt-6.1-terra") == "daa5380a6c01"
+    assert _turnover().coding_version_v1 == "d152e62e1274"
 
 
 def test_validated_instrument_v2():
@@ -39,7 +45,7 @@ def test_validated_instrument_v2():
     inst = _climate()
     assert inst.model == "gpt-6.1-terra" and inst.effort is None and inst.output_format == "text"
     assert inst.coding_version == "v2-9b98d5f97dd5"
-    assert _turnover().coding_version == "v2-64d98f25cbeb"
+    assert _turnover().coding_version == "v2-4b2e19a06b2d"
 
 
 def test_v2_changes_with_every_setting():
