@@ -281,6 +281,28 @@ def _custom_id(index: int, text: str) -> str:
     return f"{index}-{_cache.text_hash(text)[:12]}"
 
 
+def _transient(e: Exception) -> bool:
+    """Connection problems and server-side errors; not authentication or request errors (4xx)."""
+    status = getattr(e, "status_code", None)
+    return status is None or status >= 500
+
+
+def _retrieve(client, batch_id: str, poll_seconds: float, max_failures: int = 10):
+    """batches.retrieve, tolerating up to max_failures transient errors in a row."""
+    failures = 0
+    while True:
+        try:
+            return client.batches.retrieve(batch_id)
+        except Exception as e:
+            failures += 1
+            if not _transient(e) or failures >= max_failures:
+                raise RuntimeError(f"Polling batch {batch_id} failed ({type(e).__name__}: {e}). The batch keeps "
+                                   f"running at OpenAI: collect it later with --resume {batch_id}") from e
+            print(f"  polling failed ({type(e).__name__}), retry {failures}/{max_failures - 1} "
+                  f"in {poll_seconds:g}s")
+            time.sleep(poll_seconds)
+
+
 def run_batch(client, items, inst: Instrument, poll_seconds: float = 60, resume: Optional[str] = None) -> list:
     """OpenAI Batch API on /v1/chat/completions (asynchronous, about half the price). Polls until done.
 
@@ -289,7 +311,7 @@ def run_batch(client, items, inst: Instrument, poll_seconds: float = 60, resume:
     must be the same list as at submission (checked through the text hash).
     """
     if resume:
-        batch = client.batches.retrieve(resume)
+        batch = _retrieve(client, resume, poll_seconds)
         print(f"Resuming batch {resume} (status={batch.status})")
     else:
         lines = [
@@ -303,7 +325,7 @@ def run_batch(client, items, inst: Instrument, poll_seconds: float = 60, resume:
         print(f"Batch submitted: {batch.id}  (if polling stops, rerun the same command with --resume {batch.id})")
     while batch.status not in ("completed", "failed", "expired", "cancelled"):
         time.sleep(poll_seconds)
-        batch = client.batches.retrieve(batch.id)
+        batch = _retrieve(client, batch.id, poll_seconds)
         c = batch.request_counts
         print(f"  status={batch.status} completed={c.completed} failed={c.failed} total={c.total}")
     if batch.status != "completed":

@@ -43,11 +43,13 @@ class FakeBatchClient:
     """files/batches endpoints of the Batch API on /v1/chat/completions.
 
     Every request is answered with `text` (default DAG_JSON), except custom_ids whose
-    position is in fail (error) or truncated (finish_reason "length")."""
+    position is in fail (error) or truncated (finish_reason "length"). retrieve_errors:
+    exceptions raised by the first calls to batches.retrieve."""
 
-    def __init__(self, text=DAG_JSON, fail=(), truncated=(), uploaded=None):
+    def __init__(self, text=DAG_JSON, fail=(), truncated=(), uploaded=None, retrieve_errors=()):
         self.text, self.fail, self.truncated = text, set(fail), set(truncated)
         self.uploaded = uploaded
+        self.retrieve_errors = list(retrieve_errors)
         self.submitted = 0
         self.files = SimpleNamespace(create=self._files_create, content=self._files_content)
         self.batches = SimpleNamespace(create=self._batches_create, retrieve=self._batches_retrieve)
@@ -67,6 +69,8 @@ class FakeBatchClient:
         return self._batch("in_progress")
 
     def _batches_retrieve(self, batch_id):
+        if self.retrieve_errors:
+            raise self.retrieve_errors.pop(0)
         return self._batch("completed")
 
     def _files_content(self, file_id):

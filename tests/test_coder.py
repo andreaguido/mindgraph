@@ -191,6 +191,31 @@ def test_run_batch_resume_does_not_resubmit():
     assert again.submitted == 0 and [r["analysis"] for r in out] == [DAG, DAG]
 
 
+class _HTTPError(Exception):
+    def __init__(self, status_code):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+def test_run_batch_polling_survives_network_errors():
+    client = FakeBatchClient(retrieve_errors=[ConnectionError("getaddrinfo failed"), _HTTPError(503)])
+    out = coder.run_batch(client, ITEMS, _turnover(), poll_seconds=0)
+    assert [r["analysis"] for r in out] == [DAG, DAG]
+
+
+def test_run_batch_polling_gives_up_with_resume_hint():
+    client = FakeBatchClient(retrieve_errors=[ConnectionError("down")] * 10)
+    with pytest.raises(RuntimeError, match="--resume batch-1"):
+        coder.run_batch(client, ITEMS, _turnover(), poll_seconds=0)
+
+
+def test_run_batch_polling_stops_on_request_errors():
+    client = FakeBatchClient(retrieve_errors=[_HTTPError(401), ConnectionError("never reached")])
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        coder.run_batch(client, ITEMS, _turnover(), poll_seconds=0)
+    assert len(client.retrieve_errors) == 1
+
+
 def test_run_batch_resume_detects_changed_input():
     first = FakeBatchClient()
     coder.run_batch(first, ITEMS, _turnover(), poll_seconds=0)
