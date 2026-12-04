@@ -66,9 +66,13 @@ def test_code_cli_csv_with_cache(tmp_path, monkeypatch, fake_client):
     cache = tmp_path / "cache.jsonl"
     _code(monkeypatch, fake_client([("stop", DAG_JSON)] * 2), "--input", str(csv_in),
           "--cache", str(cache), "--output", str(tmp_path / "o1.json"))
-    again = fake_client([])
-    _code(monkeypatch, again, "--input", str(csv_in), "--cache", str(cache), "--output", str(tmp_path / "o2.json"))
-    assert again.requests == []
+    # Everything cached: no client is created, so no API key is needed.
+    def no_client():
+        raise AssertionError("client created although nothing needed coding")
+    monkeypatch.setattr(coder, "get_client", no_client)
+    cli.main(["code", "--prompt", "generic_cause_agent", "--taxonomy", "turnover_taxonomy_illustrative",
+              "--outcome", "employee turnover", "--input", str(csv_in), "--cache", str(cache),
+              "--output", str(tmp_path / "o2.json")])
     assert json.loads((tmp_path / "o2.json").read_text(encoding="utf-8"))[1]["analysis"] == DAG
 
 

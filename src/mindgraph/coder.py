@@ -342,7 +342,8 @@ def code_items(client, items, inst: Instrument, batch: bool = False, cache_path=
                pause: float = 0.2, poll_seconds: float = 60) -> list:
     """Code a list of {"participant_code", "narrative"}; returns records in input order.
 
-    With cache_path, answers already coded under the same instrument are reused and new
+    client: an OpenAI client, or None to create one (from OPENAI_API_KEY) only if some
+    answer actually needs coding. With cache_path, answers already coded under the same instrument are reused and new
     successful codings are appended to the cache; failed ones are coded again next time.
     The Batch API makes one attempt per answer (max_attempts and retry_invalid apply to
     sequential coding only): rerun with the same cache to recode the failures.
@@ -363,6 +364,7 @@ def code_items(client, items, inst: Instrument, batch: bool = False, cache_path=
     if cache_path:
         print(f"Cache: {len(items) - len(todo)} of {len(items)} answers already coded under {version}")
     if todo:
+        client = client or get_client()
         if batch:
             new = run_batch(client, todo, inst, poll_seconds=poll_seconds, resume=resume)
             if cache_path:

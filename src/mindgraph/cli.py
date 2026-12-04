@@ -78,15 +78,15 @@ def _run_code(args, parser) -> None:
     v1 = f" (v1: {inst.coding_version_v1})" if inst.coding_version_v1 else ""
     print(f"model={inst.model} effort={inst.effort or 'model default'} output={inst.output_format} "
           f"coding_version={inst.coding_version}{v1}")
-    client = coder.get_client()
 
     if args.input:
         items = coder.load_csv(Path(args.input), args.delimiter)
         print(f"Loaded {len(items)} answers")
-        results = coder.code_items(client, items, inst, batch=args.batch, cache_path=args.cache,
+        results = coder.code_items(None, items, inst, batch=args.batch, cache_path=args.cache,
                                    resume=args.resume, max_attempts=args.max_attempts,
                                    retry_invalid=args.retry_invalid)
     else:
+        client = coder.get_client()
         text = args.text if args.text is not None else Path(args.text_file).read_text(encoding="utf-8").strip()
         results = [inst.stamp({"participant_code": f"call_{k + 1}", "narrative": text,
                                **coder.code_one(client, inst, text, args.max_attempts, args.retry_invalid)})
